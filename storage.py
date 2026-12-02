@@ -84,6 +84,12 @@ class GitHubFolder:
                               missing_ok=True) or []
         return [i["name"] for i in items if i.get("type") == "file"]
 
+    def read(self, name):
+        """Text of folder/name on the branch."""
+        path = urllib.parse.quote(f"{self.folder}/{name}")
+        item = self._request("GET", f"/contents/{path}?ref={urllib.parse.quote(self.branch)}")
+        return base64.b64decode(item["content"]).decode("utf-8")
+
 
 class LocalFolder:
     def __init__(self, folder):
@@ -99,3 +105,7 @@ class LocalFolder:
     def names(self, sub):
         path = os.path.join(self.folder, sub)
         return sorted(os.listdir(path)) if os.path.isdir(path) else []
+
+    def read(self, name):
+        with open(os.path.join(self.folder, *name.split("/")), encoding="utf-8") as f:
+            return f.read()

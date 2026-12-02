@@ -77,6 +77,45 @@ check(game["participant"]["answers"] == {"knew_wumpus": "heard", "logic_ai": "so
 
 button(at, "Fine").click().run()
 check(at.session_state["page"] == "done" and not at.exception, "thank-you page")
+check(game["participant"]["resumed"] is False, "first session: not resumed")
+pid = at.session_state["pid"]
+
+# Coming back with the code, now that the study has two sizes: the 4x4 already
+# played is skipped and the 5x5 is saved under the same code.
+back = AppTest.from_file(os.path.join(HERE, "app.py"), default_timeout=60)
+back.secrets["study"] = {"sizes": [4, 5], "seed_from": 42, "seed_to": 42}
+back.run()
+back.text_input(key="q_resume").input("zz").run()
+button(back, "Riprendi").click().run()
+check("8 caratteri" in (back.session_state["resume_message"] or ""), "malformed code refused")
+back.text_input(key="q_resume").input("0123abcd").run()
+button(back, "Riprendi").click().run()
+check("Nessuna partita" in (back.session_state["resume_message"] or ""), "unknown code refused")
+back.text_input(key="q_resume").input(pid.upper()).run()
+button(back, "Riprendi").click().run()
+check(back.session_state["page"] == "practice_offer" and not back.exception, "resumed", back.exception)
+check(back.session_state["plan"] == [(4, 42), (5, 42)] and back.session_state["game_index"] == 1,
+      "resume starts at the 5x5", (back.session_state["plan"], back.session_state["game_index"]))
+button(back, "Salta, vai alle partite vere").click().run()
+check(back.session_state["cave"].size == 5, "5x5 game")
+button(back, "Esci").click().run()
+check(back.session_state["saved"] == "local", "5x5 game saved", back.session_state["save_error"])
+again = json.load(open(glob.glob(os.path.join(OUT, "5x5", f"s42_{pid}.json"))[0], encoding="utf-8"))
+p = again["participant"]
+check(p["id"] == pid and p["answers"] == game["participant"]["answers"]
+      and p["consent_at"] == game["participant"]["consent_at"], "same code, answers and consent")
+check(p["resumed"] is True and p["resumed_at"] and p["game"] == 2 and p["games"] == 2,
+      "marked as resumed, game 2 of 2", p)
+button(back, "Fine").click().run()
+check(back.session_state["page"] == "done", "thank-you page after resuming")
+
+full = AppTest.from_file(os.path.join(HERE, "app.py"), default_timeout=60)
+full.secrets["study"] = {"sizes": [4, 5], "seed_from": 42, "seed_to": 42}
+full.run()
+full.text_input(key="q_resume").input(pid).run()
+button(full, "Riprendi").click().run()
+check("tutte le partite" in (full.session_state["resume_message"] or "")
+      and "page" not in full.session_state, "all games played: nothing to resume")
 
 print(f"\n{passed} passed, {failed} failed  (games in {OUT})")
 sys.exit(1 if failed else 0)

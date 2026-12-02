@@ -129,7 +129,8 @@ def game_record():
         "app_version": APP_VERSION,
         "participant": {"id": ss.pid, "language": ss.lang, "answers": ss.answers,
                         "consent_at": ss.consent_at,
-                        "game": ss.game_index + 1, "games": len(ss.plan)},
+                        "game": ss.game_index + 1, "games": len(ss.plan),
+                        "resumed": bool(ss.get("resumed_at")), "resumed_at": ss.get("resumed_at")},
         "cave": {"size": lay.size, "seed": lay.seed, "fingerprint": lay.fingerprint(),
                  "gold": list(lay.gold), "wumpus": list(lay.wumpus),
                  "pits": sorted(list(p) for p in lay.pits)},
@@ -152,21 +153,33 @@ def save_game():
         ss.save_error = str(err)
 
 
-def assign_caves(settings):
-    """One cave per size: the seed played the fewest times so far (ties at random)."""
-    plan, note = [], None
+def assign_caves(settings, pid=None):
+    """One cave per size: the seed played the fewest times so far (ties at random).
+
+    With the code of a returning participant, a size they already played keeps
+    the cave they played. Returns the plan, a note if the saved games could not
+    be read, and the saved files of that participant ({plan index: file name}).
+    """
+    plan, note, mine = [], None, {}
     for size in settings["sizes"]:
         played = {s: 0 for s in settings["seeds"] if f"{size}/{s}" in KNOWN_CAVES}
+        names = []
         try:
-            for name in storage().names(f"{size}x{size}"):
-                m = re.match(r"s(\d+)_", name)
-                if m and int(m.group(1)) in played:
-                    played[int(m.group(1))] += 1
+            names = storage().names(f"{size}x{size}")
         except StorageError as err:
             note = str(err)
+        own = sorted(n for n in names if pid and n.endswith(f"_{pid}.json"))
+        if own:
+            mine[len(plan)] = f"{size}x{size}/{own[0]}"
+            plan.append((size, int(re.match(r"s(\d+)_", own[0]).group(1))))
+            continue
+        for name in names:
+            m = re.match(r"s(\d+)_", name)
+            if m and int(m.group(1)) in played:
+                played[int(m.group(1))] += 1
         fewest = min(played.values())
         plan.append((size, random.choice([s for s, n in played.items() if n == fewest])))
-    return plan, note
+    return plan, note, mine
 
 
 # ---------------------------------------------------------------------------
@@ -480,6 +493,11 @@ def page_intro(settings):
                        format_func=lambda v: {"it": "Italiano", "en": "English"}[v])
     st.title(tr("Il Mondo del Wumpus — studio con giocatori umani",
                 "The Wumpus World — human player study"))
+    if not secret("github", "token"):
+        st.warning(tr("Archivio online non configurato (sezione [github] dei secrets): le partite "
+                      "restano in una cartella locale.",
+                      "Online archive not set up ([github] section of the secrets): games stay "
+                      "in a local folder."))
     n, sizes = len(settings["sizes"]), ", ".join(map(str, settings["sizes"]))
     st.markdown(tr(
         f"""Giocherai **{n} partite** al Mondo del Wumpus, su griglie di lato {sizes}.
@@ -488,14 +506,18 @@ confrontiamo le loro scelte con le tue.
 
 - Prima delle partite vere puoi fare una **partita di prova**, che non viene salvata.
 - Ogni partita dura di solito pochi minuti. **Non ricaricare la pagina**: la partita in corso
-  andrebbe persa.""",
+  andrebbe persa.
+- Durante il gioco vedi il tuo **codice partecipante**. Se ti fermi prima della fine, con quel
+  codice puoi riprendere piu' tardi dalle partite che ti mancano.""",
         f"""You will play **{n} games** of the Wumpus World, on grids of side {sizes}.
 The same caves were explored by artificial intelligence programs: we compare their
 choices with yours.
 
 - Before the real games you can play a **practice game**, which is not saved.
 - A game usually takes a few minutes. **Do not reload the page**: the game in progress
-  would be lost."""))
+  would be lost.
+- While playing you see your **participant code**. If you stop before the end, you can use
+  that code to come back later and play the games you have not played yet."""))
 
     with st.expander(tr("Informativa sui dati", "About your data"), expanded=True):
         contact = settings["contact"] or tr("il responsabile dello studio", "the study coordinator")
@@ -503,13 +525,14 @@ choices with yours.
             f"""La partecipazione e' volontaria e puoi smettere quando vuoi. Non chiediamo il
 nome ne' altri dati che ti identifichino. Per ogni partita conclusa registriamo le mosse,
 i segni sulla mappa, i tempi delle azioni, l'esito e le risposte alle due domande qui sotto,
-legati a un codice casuale che vedrai alla fine. Le partite non concluse non vengono salvate.
+legati a un codice casuale che vedrai durante il gioco. Le partite non concluse non vengono
+salvate.
 I dati servono a un articolo scientifico e vengono pubblicati solo in forma aggregata. Per
 chiedere la cancellazione dei tuoi dati comunica il codice a {contact}.""",
             f"""Participation is voluntary and you can stop at any time. We do not ask for your
 name or any other identifying data. For each finished game we record the moves, the marks
 on the map, the time of each action, the outcome and your answers to the two questions
-below, linked to a random code you will see at the end. Unfinished games are not saved.
+below, linked to a random code you will see while playing. Unfinished games are not saved.
 The data are used for a scientific paper and published only in aggregate form. To have
 your data deleted, send the code to {contact}."""))
 
@@ -539,21 +562,92 @@ your data deleted, send the code to {contact}."""))
     st.button(tr("Inizia", "Start"), type="primary", disabled=not ready,
               on_click=start_study, args=(settings,))
 
+    st.divider()
+    st.markdown(tr("**Hai gia' iniziato?** Scrivi il tuo codice partecipante per riprendere "
+                   "dalle partite che ti mancano.",
+                   "**Already started?** Enter your participant code to play the games "
+                   "you have not played yet."))
+    st.text_input(tr("Codice partecipante", "Participant code"), max_chars=8, key="q_resume")
+    if settings["access_code"]:
+        st.caption(tr("Serve anche il codice di accesso qui sopra.",
+                      "The access code above is needed too."))
+    if ss.get("resume_message"):
+        st.error(ss.resume_message)
+    can_resume = ss.get("q_resume") and (not settings["access_code"] or ss.get("q_code"))
+    st.button(tr("Riprendi", "Resume"), disabled=not can_resume,
+              on_click=resume_study, args=(settings,))
+
 
 # Page changes happen in button callbacks: the new page is drawn in the same
 # run, with no leftover widgets of the old one.
 
+def access_ok(settings):
+    return not settings["access_code"] or str(ss.get("q_code", "")).strip() == settings["access_code"]
+
+
 def start_study(settings):
-    if settings["access_code"] and str(ss.get("q_code", "")).strip() != settings["access_code"]:
+    if not access_ok(settings):
         ss.message = tr("Codice di accesso sbagliato.", "Wrong access code.")
         return
-    ss.message = None
+    ss.message = ss.resume_message = None
     ss.pid = uuid.uuid4().hex[:8]
     ss.answers = {"knew_wumpus": ss.q_knew, "logic_ai": ss.q_logic}
     ss.consent_at = now()
-    ss.plan, ss.plan_note = assign_caves(settings)
+    ss.resumed_at = None
+    ss.plan, ss.plan_note, _ = assign_caves(settings)
+    ss.done = set()
     ss.game_index = 0
     ss.page = "practice_offer"
+
+
+def resume_study(settings):
+    """A returning participant: same code, the sizes already played are skipped.
+
+    Answers and consent come from the first game they saved. The game they left
+    unfinished, if any, was never saved: that size gets a cave as usual.
+    """
+    if not access_ok(settings):
+        ss.resume_message = tr("Codice di accesso sbagliato.", "Wrong access code.")
+        return
+    pid = str(ss.get("q_resume", "")).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{8}", pid):
+        ss.resume_message = tr("Il codice partecipante ha 8 caratteri (cifre e lettere a-f).",
+                               "The participant code has 8 characters (digits and letters a-f).")
+        return
+    plan, note, mine = assign_caves(settings, pid)
+    if note:
+        ss.resume_message = tr("Non riesco a leggere le partite salvate, riprova tra poco.",
+                               "The saved games cannot be read now, please try again later.")
+        return
+    if not mine:
+        ss.resume_message = tr("Nessuna partita salvata con questo codice. Se non avevi finito "
+                               "nemmeno la prima partita, inizia da capo qui sopra.",
+                               "No saved game with this code. If you had not finished even the "
+                               "first game, start again above.")
+        return
+    if len(mine) == len(plan):
+        ss.resume_message = tr("Con questo codice hai gia' giocato tutte le partite. Grazie!",
+                               "With this code you have already played all the games. Thank you!")
+        return
+    try:
+        first = json.loads(storage().read(mine[min(mine)]))["participant"]
+    except (StorageError, OSError, ValueError, KeyError) as err:
+        ss.resume_message = tr("Non riesco a leggere le partite salvate, riprova tra poco.",
+                               "The saved games cannot be read now, please try again later.") + f" ({err})"
+        return
+    ss.message = ss.resume_message = None
+    ss.pid = pid
+    ss.answers = first.get("answers", {})
+    ss.consent_at = first.get("consent_at")
+    ss.resumed_at = now()
+    ss.plan, ss.plan_note, ss.done = plan, None, set(mine)
+    ss.game_index = next_index(-1)
+    ss.page = "practice_offer"
+
+
+def next_index(after):
+    """The next game of the plan not played yet, or None."""
+    return next((i for i in range(after + 1, len(ss.plan)) if i not in ss.done), None)
 
 
 def start_practice():
@@ -567,15 +661,30 @@ def start_real_game():
 
 
 def next_game():
-    if ss.game_index + 1 >= len(ss.plan):
+    ss.done.add(ss.game_index)
+    following = next_index(ss.game_index)
+    if following is None:
         ss.page = "done"
         return
-    ss.game_index += 1
+    ss.game_index = following
     start_real_game()
+
+
+def show_code():
+    st.caption(tr(f"Il tuo codice partecipante: **{ss.pid}** — annotalo se vuoi riprendere "
+                  "piu' tardi.",
+                  f"Your participant code: **{ss.pid}** — write it down if you want to come "
+                  "back later."))
 
 
 def page_practice_offer():
     st.title(tr("Partita di prova", "Practice game"))
+    if ss.get("resumed_at"):
+        st.success(tr(f"Eccoti di nuovo! Hai gia' giocato {len(ss.done)} partite su {len(ss.plan)}: "
+                      "riprendi dalla prossima.",
+                      f"Welcome back! You have already played {len(ss.done)} of {len(ss.plan)} "
+                      "games: you continue from the next one."))
+    show_code()
     if ss.get("plan_note"):
         st.caption(tr("Caverne scelte a caso: archivio non raggiungibile.",
                       "Caves chosen at random: archive not reachable.") + f" ({ss.plan_note})")
@@ -594,6 +703,7 @@ def page_game():
     title = tr("Partita di prova", "Practice game") if ss.practice else tr(
         f"Partita {ss.game_index + 1} di {len(ss.plan)}", f"Game {ss.game_index + 1} of {len(ss.plan)}")
     st.subheader(f"{title} — {cave.size}x{cave.size}")
+    show_code()
 
     # Left: what the player senses. Middle: map and commands. Right: how to play.
     left, middle, right = st.columns([1, 1.7, 1.3], gap="large")
@@ -666,8 +776,13 @@ def end_of_game(cave):
                            text, file_name=name.replace("/", "_"), mime="application/json")
         return
 
-    st.caption(tr("Partita salvata.", "Game saved."))
-    last = ss.game_index + 1 >= len(ss.plan)
+    if ss.saved == "local":
+        st.warning(tr("Partita salvata solo in una cartella locale (local_games/), non "
+                      "nell'archivio online.",
+                      "Game saved only in a local folder (local_games/), not in the online archive."))
+    else:
+        st.caption(tr("Partita salvata.", "Game saved."))
+    last = next_index(ss.game_index) is None
     st.button(tr("Fine", "Finish") if last else tr("Partita successiva", "Next game"),
               type="primary", on_click=next_game)
 

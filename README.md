@@ -82,6 +82,19 @@ Each participant plays one cave per size, in the order 4, 5, 6. For each size th
 the seed played the fewest times so far, with ties broken at random. The practice game
 (4x4, seed 7) is not a study cave and is not saved.
 
+## Coming back later
+
+The participant code is shown on every game page. A participant who stops before the end
+can enter the code on the first page and press *Riprendi* / *Resume*:
+
+- the sizes already saved under that code are skipped;
+- answers and consent time are taken from their first saved game (the language is the one
+  chosen on the page now);
+- an unfinished game was never saved, so that size gets a new cave as usual;
+- the new files carry `"resumed": true` and `"resumed_at"` in `participant`.
+
+If an access code is set, it is needed to resume too.
+
 ## Tests
 
 ```bash
