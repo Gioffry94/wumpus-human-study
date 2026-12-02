@@ -58,14 +58,26 @@ def study_settings():
             "contact": str(secret("study", "contact", "") or "")}
 
 
-@st.cache_resource
 def storage():
-    token = secret("github", "token")
+    # The settings are passed to the cached function, so that new or changed
+    # secrets take effect at once instead of reusing the folder made before.
+    return _storage(secret("github", "token"), secret("github", "repo", ""),
+                    secret("github", "branch", "human-study"), secret("github", "folder", "games"))
+
+
+@st.cache_resource(show_spinner=False)
+def _storage(token, repo, branch, folder):
     if token:
-        return GitHubFolder(token, secret("github", "repo", ""),
-                            branch=secret("github", "branch", "human-study"),
-                            folder=secret("github", "folder", "games"))
+        return GitHubFolder(token, repo, branch=branch, folder=folder)
     return LocalFolder(os.environ.get("WUMPUS_LOCAL_GAMES") or os.path.join(HERE, "local_games"))
+
+
+SAVE_HINTS = {
+    401: "token non valido o scaduto / token not valid or expired",
+    403: "il token non ha 'Contents: Read and write' / the token lacks 'Contents: Read and write'",
+    404: "il token non vede il repository, o il nome del repository e' sbagliato / "
+         "the token cannot see the repository, or the repository name is wrong",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +162,8 @@ def save_game():
         ss.saved = storage().save(name, text, f"game {name}")
         ss.save_error = None
     except StorageError as err:
-        ss.save_error = str(err)
+        hint = SAVE_HINTS.get(err.status)
+        ss.save_error = f"{err}" + (f" — {hint}" if hint else "")
 
 
 def assign_caves(settings, pid=None):
