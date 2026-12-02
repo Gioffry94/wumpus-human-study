@@ -1,0 +1,5 @@
+.streamlit/secrets.toml
+local_games/
+.venv/
+__pycache__/
+*.pyc

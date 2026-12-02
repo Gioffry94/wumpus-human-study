@@ -1,0 +1,2 @@
+# Only Streamlit: the game (cave.py) and the storage (storage.py) use the standard library.
+streamlit>=1.55
