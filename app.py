@@ -670,11 +670,52 @@ def next_game():
     start_real_game()
 
 
-def show_code():
-    st.caption(tr(f"Il tuo codice partecipante: **{ss.pid}** — annotalo se vuoi riprendere "
-                  "piu' tardi.",
-                  f"Your participant code: **{ss.pid}** — write it down if you want to come "
-                  "back later."))
+# A button that copies the participant code to the clipboard.
+COPY_JS = """
+export default function(component) {
+  const { data, parentElement } = component;
+  let b = parentElement.querySelector('button');
+  if (!b) {
+    b = document.createElement('button');
+    b.style.cssText = 'padding:6px 14px;border:1px solid #999;border-radius:8px;background:#fff;' +
+                      'font:inherit;font-size:15px;cursor:pointer;color:#222';
+    parentElement.appendChild(b);
+  }
+  b.textContent = data.label;
+  b.onclick = () => {
+    const done = () => { b.textContent = data.copied; setTimeout(() => { b.textContent = data.label; }, 2000); };
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(data.text).then(done, () => { b.textContent = data.text; });
+    } else {
+      b.textContent = data.text;
+    }
+  };
+}
+"""
+
+
+@st.cache_resource
+def copy_component():
+    return st.components.v2.component("copy_code", js=COPY_JS)
+
+
+def show_code(why=None):
+    """The participant code, big, with a copy button."""
+    why = why or tr("Copialo e conservalo: ti serve per riprendere piu' tardi le partite "
+                    "che ti mancano.",
+                    "Copy it and keep it: you need it to come back later and play the "
+                    "games you have not played yet.")
+    st.html("<style>.st-key-pidbox code{font-size:1.6rem;font-weight:700;letter-spacing:.15em}</style>")
+    with st.container(border=True, key="pidbox"):
+        with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
+            st.markdown("🔑 **" + tr("Il tuo codice partecipante", "Your participant code") + "**",
+                        width="content")
+            st.code(ss.pid, language=None, width="content")
+            if not os.environ.get("WUMPUS_APPTEST"):   # AppTest cannot mount components
+                copy_component()(data={"text": ss.pid, "label": "📋 " + tr("Copia", "Copy"),
+                                       "copied": "✓ " + tr("Copiato", "Copied")},
+                                 key="copy_pid")
+        st.caption(why)
 
 
 def page_practice_offer():
@@ -789,11 +830,9 @@ def end_of_game(cave):
 
 def page_done():
     st.title(tr("Grazie!", "Thank you!"))
-    st.write(tr("Hai finito tutte le partite. Il tuo codice partecipante e':",
-                "You have finished all the games. Your participant code is:"))
-    st.code(ss.pid, language=None)
-    st.caption(tr("Conservalo se un giorno vuoi chiedere la cancellazione dei tuoi dati.",
-                  "Keep it if you ever want your data deleted."))
+    st.write(tr("Hai finito tutte le partite.", "You have finished all the games."))
+    show_code(tr("Conservalo se un giorno vuoi chiedere la cancellazione dei tuoi dati.",
+                 "Keep it if you ever want your data deleted."))
 
 
 def main():
