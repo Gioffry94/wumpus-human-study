@@ -182,6 +182,7 @@ CSS = """
 .wg .unk{background:#c9c9c9;color:#666}
 .wg .vis{background:#f3ecd6}
 .wg .mark{background:#c9c9c9;color:#b00020}
+.wg .glit{background:#f7d64a;color:#5a4300}
 .wg .here{outline:4px solid #1565c0;outline-offset:-4px}
 .wg .pit{background:#3b3b3b;color:#fff}
 .wg .wum{background:#7b1f1f;color:#fff}
@@ -270,6 +271,11 @@ def map_html(cave, reveal=False):
             room = (x, y)
             text = cave.label(room)
             cls = "vis" if room in cave.sensed else ("mark" if room in cave.marks else "unk")
+            # The glint is felt only where the player stands, so it is drawn
+            # there and not remembered once the player moves or grabs the gold.
+            if room == cave.room and "Glitter" in cave.senses():
+                text = "G" if text == "OK" else f"{text}+G"
+                cls = "glit"
             if reveal:
                 truth = []
                 if room in lay.pits:
@@ -367,12 +373,14 @@ def legend():
         "`?` mai visitata  \n"
         "`OK` visitata, niente  \n"
         "`B` Breeze · `S` Stench  \n"
+        "`G` Glitter, solo dove sei  \n"
         "`P!` `W!` i tuoi segni  \n"
         "bordo blu e freccia: tu",
         "**Legend**  \n"
         "`?` never visited  \n"
         "`OK` visited, nothing  \n"
         "`B` Breeze · `S` Stench  \n"
+        "`G` Glitter, only where you stand  \n"
         "`P!` `W!` your marks  \n"
         "blue border and arrow: you"))
 
