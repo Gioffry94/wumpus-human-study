@@ -39,6 +39,11 @@ plays one cave for each grid size. Every finished game is saved as one JSON file
   - death −1000.
 - The page never states how many pits or Wumpus there are. The true cave is shown only when the
   game ends.
+- After each game a card shows the outcome, score, actions, time and the participant's running
+  total. After the last game the participant sees an anonymous leaderboard (total and per grid
+  size). Other participants appear under a nickname derived from a hash of their code; the code
+  itself is never shown, because it lets anyone resume those games. Games saved from this
+  version on have `app_version` "2".
 
 ## Run
 

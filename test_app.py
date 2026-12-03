@@ -75,8 +75,21 @@ check(game["result"]["end"] == "climbed_without_gold" and game["result"]["score"
 check(game["participant"]["answers"] == {"knew_wumpus": "heard", "logic_ai": "some"},
       "answers recorded")
 
+metrics = {m.label: m.value for m in at.metric}
+check(metrics.get("Punteggio") == "-5" and metrics.get("Azioni") == "5"
+      and metrics.get("Totale partite") == "-5", "summary card after the game", metrics)
+
+# Another participant's game, so that the leaderboard has someone to compare with.
+os.makedirs(os.path.join(OUT, "4x4"), exist_ok=True)
+with open(os.path.join(OUT, "4x4", "s43_aaaaaaaa.json"), "w", encoding="utf-8") as f:
+    json.dump({"participant": {"id": "aaaaaaaa"}, "result": {"score": 980, "end": "win"}}, f)
+
 button(at, "Fine").click().run()
-check(at.session_state["page"] == "done" and not at.exception, "thank-you page")
+check(at.session_state["page"] == "done" and not at.exception, "thank-you page", at.exception)
+board = "\n".join(m.value for m in at.markdown)
+check("| 2 | **Tu** | **-5** |" in board and "| 1 | Esploratore " in board and "aaaaaaaa" not in board,
+      "leaderboard: own row second, other player under a nickname", board[-600:])
+check("Totale" in [t.label for t in at.tabs], "total tab")
 check(game["participant"]["resumed"] is False, "first session: not resumed")
 pid = at.session_state["pid"]
 
@@ -106,8 +119,13 @@ check(p["id"] == pid and p["answers"] == game["participant"]["answers"]
       and p["consent_at"] == game["participant"]["consent_at"], "same code, answers and consent")
 check(p["resumed"] is True and p["resumed_at"] and p["game"] == 2 and p["games"] == 2,
       "marked as resumed, game 2 of 2", p)
+check(back.session_state["scores"] == {0: -5, 1: -1}, "resumed scores include the saved game",
+      back.session_state["scores"])
 button(back, "Fine").click().run()
-check(back.session_state["page"] == "done", "thank-you page after resuming")
+check(back.session_state["page"] == "done" and not back.exception, "thank-you page after resuming",
+      back.exception)
+board = "\n".join(m.value for m in back.markdown)
+check("**-6**" in board, "total of both games in the total tab", board[-600:])
 
 full = AppTest.from_file(os.path.join(HERE, "app.py"), default_timeout=60)
 full.secrets["study"] = {"sizes": [4, 5], "seed_from": 42, "seed_to": 42}

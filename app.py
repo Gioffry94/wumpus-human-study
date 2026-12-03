@@ -8,8 +8,10 @@ game is one JSON file (moves, marks, timings, outcome), saved on a GitHub branch
 or, without a token, in local_games/ (storage.py, settings in README.md).
 """
 
+import concurrent.futures
 import dataclasses
 import datetime
+import hashlib
 import json
 import os
 import random
@@ -23,7 +25,8 @@ from cave import MARKS, Cave, Scoring
 from storage import GitHubFolder, LocalFolder, StorageError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-APP_VERSION = "1"
+# 1: first version. 2: summary card after each game and anonymous leaderboard at the end.
+APP_VERSION = "2"
 SCORING = Scoring()
 PRACTICE = (4, 7)          # practice cave: not one of the study caves, never saved
 
@@ -58,11 +61,15 @@ def study_settings():
             "contact": str(secret("study", "contact", "") or "")}
 
 
+def storage_settings():
+    return (secret("github", "token"), secret("github", "repo", ""),
+            secret("github", "branch", "human-study"), secret("github", "folder", "games"))
+
+
 def storage():
     # The settings are passed to the cached function, so that new or changed
     # secrets take effect at once instead of reusing the folder made before.
-    return _storage(secret("github", "token"), secret("github", "repo", ""),
-                    secret("github", "branch", "human-study"), secret("github", "folder", "games"))
+    return _storage(*storage_settings())
 
 
 @st.cache_resource(show_spinner=False)
@@ -97,6 +104,7 @@ def new_game(size, seed, practice=False):
     ss.events, ss.t0, ss.started = [], time.time(), now()
     ss.last = ("start", None)
     ss.saved = ss.save_error = ss.message = None
+    ss.celebrated = False
 
 
 def elapsed():
@@ -540,14 +548,18 @@ nome ne' altri dati che ti identifichino. Per ogni partita conclusa registriamo 
 i segni sulla mappa, i tempi delle azioni, l'esito e le risposte alle due domande qui sotto,
 legati a un codice casuale che vedrai durante il gioco. Le partite non concluse non vengono
 salvate.
-I dati servono a un articolo scientifico e vengono pubblicati solo in forma aggregata. Per
-chiedere la cancellazione dei tuoi dati comunica il codice a {contact}.""",
+I dati servono a un articolo scientifico e vengono pubblicati solo in forma aggregata. Alla
+fine delle partite vedrai una classifica anonima: ogni partecipante compare solo con un nome
+di fantasia, con il punteggio e l'esito delle sue partite. Per chiedere la cancellazione dei
+tuoi dati comunica il codice a {contact}.""",
             f"""Participation is voluntary and you can stop at any time. We do not ask for your
 name or any other identifying data. For each finished game we record the moves, the marks
 on the map, the time of each action, the outcome and your answers to the two questions
 below, linked to a random code you will see while playing. Unfinished games are not saved.
-The data are used for a scientific paper and published only in aggregate form. To have
-your data deleted, send the code to {contact}."""))
+The data are used for a scientific paper and published only in aggregate form. After the
+games you will see an anonymous leaderboard: each participant appears only under a made-up
+name, with the score and outcome of their games. To have your data deleted, send the code
+to {contact}."""))
 
     st.radio(tr("Conoscevi gia' il Mondo del Wumpus?", "Did you already know the Wumpus World?"),
              ["none", "heard", "played"], index=None, key="q_knew",
@@ -609,6 +621,7 @@ def start_study(settings):
     ss.resumed_at = None
     ss.plan, ss.plan_note, _ = assign_caves(settings)
     ss.done = set()
+    ss.scores = {}             # plan index -> final score of the saved games
     ss.game_index = 0
     ss.page = "practice_offer"
 
@@ -643,7 +656,9 @@ def resume_study(settings):
                                "With this code you have already played all the games. Thank you!")
         return
     try:
-        first = json.loads(storage().read(mine[min(mine)]))["participant"]
+        saved = {i: json.loads(storage().read(name)) for i, name in mine.items()}
+        first = saved[min(saved)]["participant"]
+        scores = {i: game["result"]["score"] for i, game in saved.items()}
     except (StorageError, OSError, ValueError, KeyError) as err:
         ss.resume_message = tr("Non riesco a leggere le partite salvate, riprova tra poco.",
                                "The saved games cannot be read now, please try again later.") + f" ({err})"
@@ -654,6 +669,7 @@ def resume_study(settings):
     ss.consent_at = first.get("consent_at")
     ss.resumed_at = now()
     ss.plan, ss.plan_note, ss.done = plan, None, set(mine)
+    ss.scores = scores
     ss.game_index = next_index(-1)
     ss.page = "practice_offer"
 
@@ -806,14 +822,43 @@ def controls():
                   "Marks P! / W!: right-click a never visited room. They are free, not actions."))
 
 
-def end_of_game(cave):
-    it, en = ENDINGS[cave.end]
-    (st.success if cave.end == "win" else st.info)(
-        f"{tr(it, en)} {tr('Punteggio finale', 'Final score')}: **{cave.score}**")
-    st.caption(tr("Sulla mappa ora vedi dove stavano davvero pozzi, Wumpus e oro.",
-                  "The map now shows where the pits, the Wumpus and the gold really were."))
+OUTCOME_ICON = {"win": "🏆", "climbed_without_gold": "🪜", "pit": "🕳️", "wumpus": "👹"}
 
+
+def clock(seconds):
+    minutes, seconds = divmod(int(round(seconds)), 60)
+    return f"{minutes}:{seconds:02d}"
+
+
+def game_card(cave):
+    """Summary of the game just finished. Shown only once the game is over, and it
+    says nothing about the cave that the revealed map does not already show."""
+    if cave.end == "win" and not ss.get("celebrated"):
+        st.balloons()
+    ss.celebrated = True
+    with st.container(border=True):
+        st.markdown(f"#### {OUTCOME_ICON[cave.end]} {tr(*ENDINGS[cave.end])}")
+        real = not ss.practice
+        cols = st.columns(4 if real else 3)
+        cols[0].metric(tr("Punteggio", "Score"), cave.score)
+        cols[1].metric(tr("Azioni", "Actions"), cave.actions)
+        cols[2].metric(tr("Tempo", "Time"), clock(ss.events[-1]["t"] if ss.events else 0))
+        if real:
+            cols[3].metric(tr("Totale partite", "Total of your games"), sum(ss.scores.values()))
+            finished = len(ss.done) + 1
+            st.progress(finished / len(ss.plan),
+                        text=tr(f"Partite completate: {finished} di {len(ss.plan)}",
+                                f"Games completed: {finished} of {len(ss.plan)}"))
+        else:
+            st.caption(tr("Partita di prova: non conta nel totale.",
+                          "Practice game: it does not count in the total."))
+
+
+def end_of_game(cave):
     if ss.practice:
+        game_card(cave)
+        st.caption(tr("Sulla mappa ora vedi dove stavano davvero pozzi, Wumpus e oro.",
+                      "The map now shows where the pits, the Wumpus and the gold really were."))
         st.button(tr("Inizia le partite vere", "Start the real games"), type="primary",
                   on_click=start_real_game)
         return
@@ -822,6 +867,8 @@ def end_of_game(cave):
         with st.spinner(tr("Salvo la partita...", "Saving the game...")):
             save_game()
     if ss.save_error:
+        it, en = ENDINGS[cave.end]
+        st.info(f"{tr(it, en)} {tr('Punteggio finale', 'Final score')}: **{cave.score}**")
         st.error(tr("La partita non e' stata salvata: ", "The game was not saved: ") + ss.save_error)
         st.button(tr("Riprova a salvare", "Try saving again"), on_click=save_game)
         name, text = game_record()
@@ -830,6 +877,10 @@ def end_of_game(cave):
                            text, file_name=name.replace("/", "_"), mime="application/json")
         return
 
+    ss.scores[ss.game_index] = cave.score
+    game_card(cave)
+    st.caption(tr("Sulla mappa ora vedi dove stavano davvero pozzi, Wumpus e oro.",
+                  "The map now shows where the pits, the Wumpus and the gold really were."))
     if ss.saved == "local":
         st.warning(tr("Partita salvata solo in una cartella locale (local_games/), non "
                       "nell'archivio online.",
@@ -841,11 +892,121 @@ def end_of_game(cave):
               type="primary", on_click=next_game)
 
 
-def page_done():
+def page_done(settings):
     st.title(tr("Grazie!", "Thank you!"))
-    st.write(tr("Hai finito tutte le partite.", "You have finished all the games."))
+    st.write(tr(f"Hai finito tutte le partite. Il tuo totale: **{sum(ss.scores.values())}** punti.",
+                f"You have finished all the games. Your total: **{sum(ss.scores.values())}** points."))
     show_code(tr("Conservalo se un giorno vuoi chiedere la cancellazione dei tuoi dati.",
                  "Keep it if you ever want your data deleted."))
+    leaderboard(settings)
+
+
+# ---------------------------------------------------------------------------
+# Anonymous leaderboard (end of the study only)
+# ---------------------------------------------------------------------------
+# Shown after the last game, so that it cannot change how anyone plays. Other
+# participants appear under a made-up name: their participant code is never shown,
+# because it is the key to resume their games.
+
+TOP = 10
+
+
+@st.cache_resource(show_spinner=False)
+def result_cache():
+    """Saved games never change: their result is read once, shared by all sessions."""
+    return {}
+
+
+def read_result(store, name):
+    try:
+        game = json.loads(store.read(name))
+        return {"pid": game["participant"]["id"], "score": int(game["result"]["score"]),
+                "end": game["result"]["end"]}
+    except (StorageError, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def saved_results(settings):
+    """{size: [{"pid", "score", "end"}, ...]} of every saved game, and how many could not be read."""
+    store, cache = storage(), result_cache()
+    key = (type(store).__name__, getattr(store, "repo", ""), getattr(store, "branch", ""), store.folder)
+    names = [f"{size}x{size}/{n}" for size in settings["sizes"]
+             for n in store.names(f"{size}x{size}") if n.endswith(".json")]
+    missing = [n for n in names if (key, n) not in cache]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for name, result in zip(missing, pool.map(lambda n: read_result(store, n), missing)):
+            if result is not None:
+                cache[(key, name)] = result
+    results, unread = {size: [] for size in settings["sizes"]}, 0
+    for name in names:
+        if (key, name) in cache:
+            results[int(name.split("x", 1)[0])].append(cache[(key, name)])
+        else:
+            unread += 1
+    return results, unread
+
+
+def nickname(pid):
+    return tr("Esploratore", "Explorer") + " " + hashlib.sha256(pid.encode()).hexdigest()[:4].upper()
+
+
+def ranking_table(rows, value_name, show_end):
+    """rows: [{"pid", "score", "end"?}], best first. Top ten, plus the participant if lower."""
+    if not rows:
+        st.caption(tr("Ancora nessun risultato.", "No results yet."))
+        return
+    rows = sorted(rows, key=lambda r: -r["score"])
+    ranks = [1 + sum(other["score"] > r["score"] for other in rows) for r in rows]
+    mine = next((i for i, r in enumerate(rows) if r["pid"] == ss.pid), None)
+    shown = list(range(min(TOP, len(rows))))
+    if mine is not None and mine >= TOP:
+        shown.append(mine)
+    lines = [f"| # | {tr('Giocatore', 'Player')} | {value_name} |" + (f" {tr('Esito', 'Outcome')} |" if show_end else ""),
+             "|---:|:---|---:|" + (":---:|" if show_end else "")]
+    for i in shown:
+        r = rows[i]
+        if i == mine and mine >= TOP:
+            lines.append("| ⋯ | | |" + (" |" if show_end else ""))
+        name = f"**{tr('Tu', 'You')}**" if i == mine else nickname(r["pid"])
+        score = f"**{r['score']}**" if i == mine else str(r["score"])
+        lines.append(f"| {ranks[i]} | {name} | {score} |" + (f" {OUTCOME_ICON[r['end']]} |" if show_end else ""))
+    st.markdown("\n".join(lines))
+    if mine is not None and len(rows) > 1:
+        below = sum(r["score"] < rows[mine]["score"] for r in rows)
+        st.caption(tr(f"Posizione {ranks[mine]} su {len(rows)}: meglio del "
+                      f"{round(100 * below / (len(rows) - 1))}% degli altri.",
+                      f"Rank {ranks[mine]} of {len(rows)}: better than "
+                      f"{round(100 * below / (len(rows) - 1))}% of the others."))
+
+
+def leaderboard(settings):
+    st.subheader("🏅 " + tr("Classifica", "Leaderboard"))
+    try:
+        with st.spinner(tr("Leggo i risultati...", "Reading the results...")):
+            results, unread = saved_results(settings)
+    except StorageError:
+        st.caption(tr("La classifica non e' disponibile in questo momento.",
+                      "The leaderboard is not available right now."))
+        return
+    sizes = settings["sizes"]
+    totals = {}
+    for size in sizes:
+        for r in results[size]:
+            totals.setdefault(r["pid"], {})[size] = r["score"]
+    complete = [{"pid": pid, "score": sum(s.values())} for pid, s in totals.items() if len(s) == len(sizes)]
+    tabs = st.tabs([tr("Totale", "Total")] + [f"{s}x{s}" for s in sizes])
+    with tabs[0]:
+        st.caption(tr("Somma dei punteggi di chi ha giocato tutte le partite.",
+                      "Sum of the scores of those who played all the games."))
+        ranking_table(complete, tr("Totale", "Total"), show_end=False)
+    for tab, size in zip(tabs[1:], sizes):
+        with tab:
+            ranking_table(results[size], tr("Punteggio", "Score"), show_end=True)
+    st.caption(tr("Gli altri partecipanti compaiono con un nome di fantasia. 🏆 uscito con l'oro · "
+                  "🪜 uscito senza oro · 🕳️ pozzo · 👹 Wumpus.",
+                  "The other participants appear under a made-up name. 🏆 out with the gold · "
+                  "🪜 out without gold · 🕳️ pit · 👹 Wumpus.")
+               + (tr(f" {unread} partite non lette.", f" {unread} games not read.") if unread else ""))
 
 
 def main():
@@ -857,7 +1018,7 @@ def main():
     {"intro": lambda: page_intro(settings),
      "practice_offer": page_practice_offer,
      "game": page_game,
-     "done": page_done}[page]()
+     "done": lambda: page_done(settings)}[page]()
 
 
 main()
